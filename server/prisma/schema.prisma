@@ -1,0 +1,369 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─── 품목 마스터 ───
+model Item {
+  id            String   @id @default(uuid())
+  sku           String   @unique
+  nameKo        String   @map("name_ko")
+  nameEn        String?  @map("name_en")
+  category      String
+  unit          String   @default("EA")  // EA, KG, M, SET 등
+  leadTimeDays  Int      @default(30) @map("lead_time_days")
+  moq           Int      @default(1)
+  hsCode        String?  @map("hs_code")
+  originCountry String?  @map("origin_country")
+  isActive      Boolean  @default(true) @map("is_active")
+  remarks       String?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  inventory     Inventory?
+  suppliers     ItemSupplier[]
+  poDetails     PoDetail[]
+
+  @@map("items")
+}
+
+// ─── 공급업체 ───
+model Supplier {
+  id           String   @id @default(uuid())
+  companyName  String   @map("company_name")
+  country      String
+  currency     String   @default("USD")  // USD, EUR, JPY, CNY
+  paymentTerms String?  @map("payment_terms")  // T/T, L/C, D/P 등
+  contactName  String?  @map("contact_name")
+  contactEmail String?  @map("contact_email")
+  contactPhone String?  @map("contact_phone")
+  bankInfo     String?  @map("bank_info")
+  isActive     Boolean  @default(true) @map("is_active")
+  remarks      String?
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  items          ItemSupplier[]
+  purchaseOrders PurchaseOrder[]
+
+  @@map("suppliers")
+}
+
+// ─── 품목-공급업체 매핑 (N:M 브릿지) ───
+model ItemSupplier {
+  id              String   @id @default(uuid())
+  itemId          String   @map("item_id")
+  supplierId      String   @map("supplier_id")
+  unitPrice       Decimal  @map("unit_price") @db.Decimal(12, 4)
+  priceCurrency   String   @default("USD") @map("price_currency")
+  moqOverride     Int?     @map("moq_override")
+  leadTimeOverride Int?    @map("lead_time_override")
+  isPreferred     Boolean  @default(false) @map("is_preferred")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  item     Item     @relation(fields: [itemId], references: [id])
+  supplier Supplier @relation(fields: [supplierId], references: [id])
+
+  @@unique([itemId, supplierId])
+  @@map("item_suppliers")
+}
+
+// ─── 재고 ───
+model Inventory {
+  id            String   @id @default(uuid())
+  itemId        String   @unique @map("item_id")
+  qtyOnHand     Int      @default(0) @map("qty_on_hand")
+  qtyReserved   Int      @default(0) @map("qty_reserved")
+  qtyOnOrder    Int      @default(0) @map("qty_on_order")
+  safetyStock   Int      @default(0) @map("safety_stock")
+  reorderPoint  Int      @default(0) @map("reorder_point")
+  lastCountedAt DateTime? @map("last_counted_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  item Item @relation(fields: [itemId], references: [id])
+
+  @@map("inventory")
+}
+
+// ─── 발주서 (헤더) ───
+model PurchaseOrder {
+  id               String   @id @default(uuid())
+  poNumber         String   @unique @map("po_number")  // 자동 채번: PO-YYYYMMDD-NNN
+  supplierId       String   @map("supplier_id")
+  status           PoStatus @default(DRAFT)
+  currency         String   @default("USD")
+  exchangeRate     Decimal? @map("exchange_rate") @db.Decimal(10, 4)
+  totalAmount      Decimal  @default(0) @map("total_amount") @db.Decimal(14, 2)
+  orderDate        DateTime? @map("order_date")
+  expectedDelivery DateTime? @map("expected_delivery")
+  createdBy        String   @map("created_by")
+  remarks          String?
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  supplier Supplier   @relation(fields: [supplierId], references: [id])
+  details  PoDetail[]
+  approval Approval?
+  remittances     Remittance[]
+  clearances      CustomsClearance[]
+  goodsReceipts   GoodsReceipt[]
+  documents       Document[]
+
+  @@map("purchase_orders")
+}
+
+enum PoStatus {
+  DRAFT
+  PENDING
+  APPROVED
+  ORDERED
+  PARTIAL
+  RECEIVED
+  CLOSED
+}
+
+// ─── 발주서 (라인) ───
+model PoDetail {
+  id        String  @id @default(uuid())
+  poId      String  @map("po_id")
+  itemId    String  @map("item_id")
+  qtyOrdered Int    @map("qty_ordered")
+  unitPrice Decimal @map("unit_price") @db.Decimal(12, 4)
+  lineTotal Decimal @map("line_total") @db.Decimal(14, 2)
+  unit      String  @default("EA")
+
+  purchaseOrder PurchaseOrder @relation(fields: [poId], references: [id], onDelete: Cascade)
+  item          Item          @relation(fields: [itemId], references: [id])
+
+  @@map("po_details")
+}
+
+// ─── 승인 ───
+model Approval {
+  id         String         @id @default(uuid())
+  poId       String         @unique @map("po_id")
+  approverId String         @map("approver_id")
+  decision   ApprovalStatus
+  comment    String?
+  decidedAt  DateTime?      @map("decided_at")
+  createdAt  DateTime       @default(now()) @map("created_at")
+
+  purchaseOrder PurchaseOrder @relation(fields: [poId], references: [id])
+
+  @@map("approvals")
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// ─── 사용자 (최소한의 인증용) ───
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  name      String
+  role      UserRole @default(USER)
+  password  String
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("users")
+}
+
+enum UserRole {
+  ADMIN
+  MANAGER
+  USER
+}
+
+// ─── 송금 ───
+model Remittance {
+  id              String          @id @default(uuid())
+  remittanceNo    String          @unique @map("remittance_no") // RM-YYYYMMDD-NNN
+  poId            String          @map("po_id")
+  type            RemittanceType  // TT, LC, DP
+  currency        String
+  amount          Decimal         @db.Decimal(14, 2)
+  exchangeRate    Decimal         @map("exchange_rate") @db.Decimal(10, 4)
+  krwAmount       Decimal         @map("krw_amount") @db.Decimal(14, 0)
+  bankName        String?         @map("bank_name")
+  bankRef         String?         @map("bank_ref")
+  remittedAt      DateTime        @map("remitted_at")
+  status          RemittanceStatus @default(PENDING)
+  remarks         String?
+  createdBy       String          @map("created_by")
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  purchaseOrder   PurchaseOrder   @relation(fields: [poId], references: [id])
+  documents       Document[]
+
+  @@map("remittances")
+}
+
+enum RemittanceType {
+  TT    // 전신환 송금
+  LC    // 신용장
+  DP    // 추심결제
+}
+
+enum RemittanceStatus {
+  PENDING
+  COMPLETED
+  CONFIRMED
+}
+
+// ─── 통관 ───
+model CustomsClearance {
+  id              String        @id @default(uuid())
+  clearanceNo     String        @unique @map("clearance_no") // CL-YYYYMMDD-NNN
+  poId            String        @map("po_id")
+  blNumber        String?       @map("bl_number")
+  invoiceNumber   String?       @map("invoice_number")
+  hsCode          String?       @map("hs_code")
+  incoterms       String?
+  customsBroker   String?       @map("customs_broker")
+  status          ClearanceStatus @default(IN_TRANSIT)
+
+  dutyAmount      Decimal       @default(0) @map("duty_amount") @db.Decimal(14, 0)
+  vatAmount       Decimal       @default(0) @map("vat_amount") @db.Decimal(14, 0)
+  shippingCost    Decimal       @default(0) @map("shipping_cost") @db.Decimal(14, 0)
+  insuranceCost   Decimal       @default(0) @map("insurance_cost") @db.Decimal(14, 0)
+  handlingFee     Decimal       @default(0) @map("handling_fee") @db.Decimal(14, 0)
+  otherCost       Decimal       @default(0) @map("other_cost") @db.Decimal(14, 0)
+
+  etaDate         DateTime?     @map("eta_date")
+  clearedAt       DateTime?     @map("cleared_at")
+  remarks         String?
+  createdBy       String        @map("created_by")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  purchaseOrder   PurchaseOrder @relation(fields: [poId], references: [id])
+  goodsReceipts   GoodsReceipt[]
+  documents       Document[]
+
+  @@map("customs_clearances")
+}
+
+enum ClearanceStatus {
+  IN_TRANSIT
+  AT_PORT
+  IN_CUSTOMS
+  CLEARED
+  RELEASED
+}
+
+// ─── 입고 ───
+model GoodsReceipt {
+  id              String        @id @default(uuid())
+  receiptNo       String        @unique @map("receipt_no") // GR-YYYYMMDD-NNN
+  poId            String        @map("po_id")
+  clearanceId     String?       @map("clearance_id")
+  receivedDate    DateTime      @map("received_date")
+  status          ReceiptStatus @default(INSPECTING)
+  inspectedBy     String?       @map("inspected_by")
+  inspectionNote  String?       @map("inspection_note")
+  confirmedAt     DateTime?     @map("confirmed_at")
+  remarks         String?
+  createdBy       String        @map("created_by")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  purchaseOrder   PurchaseOrder    @relation(fields: [poId], references: [id])
+  clearance       CustomsClearance? @relation(fields: [clearanceId], references: [id])
+  lines           GoodsReceiptLine[]
+  documents       Document[]
+
+  @@map("goods_receipts")
+}
+
+enum ReceiptStatus {
+  INSPECTING
+  ACCEPTED
+  PARTIAL
+  REJECTED
+  CONFIRMED
+}
+
+model GoodsReceiptLine {
+  id              String   @id @default(uuid())
+  receiptId       String   @map("receipt_id")
+  itemId          String   @map("item_id")
+  qtyExpected     Int      @map("qty_expected")
+  qtyReceived     Int      @map("qty_received")
+  qtyDefective    Int      @default(0) @map("qty_defective")
+  lotNumber       String?  @map("lot_number")
+  expiryDate      DateTime? @map("expiry_date")
+
+  receipt         GoodsReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+
+  @@map("goods_receipt_lines")
+}
+
+// ─── 서류 (공통 첨부) ───
+model Document {
+  id            String       @id @default(uuid())
+  docType       DocumentType @map("doc_type")
+  fileName      String       @map("file_name")
+  filePath      String       @map("file_path")
+  fileSize      Int          @map("file_size")
+  mimeType      String       @map("mime_type")
+  description   String?
+
+  remittanceId  String?      @map("remittance_id")
+  clearanceId   String?      @map("clearance_id")
+  receiptId     String?      @map("receipt_id")
+  poId          String?      @map("po_id")
+
+  uploadedBy    String       @map("uploaded_by")
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  remittance    Remittance?       @relation(fields: [remittanceId], references: [id])
+  clearance     CustomsClearance? @relation(fields: [clearanceId], references: [id])
+  receipt       GoodsReceipt?     @relation(fields: [receiptId], references: [id])
+  purchaseOrder PurchaseOrder?    @relation(fields: [poId], references: [id])
+
+  @@map("documents")
+}
+
+enum DocumentType {
+  INVOICE
+  PACKING_LIST
+  BL
+  LC_COPY
+  CUSTOMS_FORM
+  DUTY_RECEIPT
+  REMITTANCE_SLIP
+  INSPECTION_REPORT
+  CERTIFICATE
+  OTHER
+}
+
+// ─── 품목별 원가 집계 ───
+model CostSummary {
+  id              String   @id @default(uuid())
+  poId            String   @map("po_id")
+  itemId          String   @map("item_id")
+  purchasePrice   Decimal  @map("purchase_price") @db.Decimal(14, 2)
+  purchasePriceKrw Decimal @map("purchase_price_krw") @db.Decimal(14, 0)
+  dutyAmount      Decimal  @default(0) @map("duty_amount") @db.Decimal(14, 0)
+  shippingCost    Decimal  @default(0) @map("shipping_cost") @db.Decimal(14, 0)
+  insuranceCost   Decimal  @default(0) @map("insurance_cost") @db.Decimal(14, 0)
+  handlingFee     Decimal  @default(0) @map("handling_fee") @db.Decimal(14, 0)
+  otherCost       Decimal  @default(0) @map("other_cost") @db.Decimal(14, 0)
+  totalCostKrw    Decimal  @map("total_cost_krw") @db.Decimal(14, 0)
+  unitCostKrw     Decimal  @map("unit_cost_krw") @db.Decimal(14, 2)
+  qty             Int
+  calculatedAt    DateTime @default(now()) @map("calculated_at")
+
+  @@unique([poId, itemId])
+  @@map("cost_summaries")
+}
