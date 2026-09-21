@@ -10,12 +10,15 @@ export interface Item {
   sku: string;
   nameKo: string;
   nameEn: string | null;
+  specification: string | null;
   category: string;
   unit: string;
   leadTimeDays: number;
   moq: number;
   hsCode: string | null;
   originCountry: string | null;
+  unitPrice: number | string | null;
+  currency: string | null;
   isActive: boolean;
   remarks: string | null;
   createdAt: string;
@@ -84,6 +87,7 @@ export interface PurchaseOrder {
   currency: string;
   exchangeRate: number | null;
   totalAmount: number;
+  invoiceAmount: number | string | null;
   orderDate: string | null;
   expectedDelivery: string | null;
   createdBy: string;
@@ -93,6 +97,9 @@ export interface PurchaseOrder {
   supplier?: Supplier;
   details?: PoDetail[];
   approval?: Approval;
+  remittances?: { status: string; amount: number | string }[];
+  clearances?: { status: string }[];
+  clearancePos?: { clearance: { status: string } }[];
   _count?: { details: number };
 }
 

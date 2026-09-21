@@ -1,8 +1,18 @@
-import { useState, useCallback } from 'react';
+import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import api from '../services/api';
 import type { User } from '../types';
 
-export function useAuth() {
+interface AuthContextValue {
+  user: User | null;
+  loading: boolean;
+  login: (email: string, password: string) => Promise<User>;
+  logout: () => void;
+  isManager: boolean;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(() => {
     const saved = localStorage.getItem('user');
     return saved ? JSON.parse(saved) : null;
@@ -30,5 +40,15 @@ export function useAuth() {
 
   const isManager = user?.role === 'MANAGER' || user?.role === 'ADMIN';
 
-  return { user, login, logout, loading, isManager };
+  return (
+    <AuthContext.Provider value={{ user, loading, login, logout, isManager }}>
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth must be used within AuthProvider');
+  return ctx;
 }

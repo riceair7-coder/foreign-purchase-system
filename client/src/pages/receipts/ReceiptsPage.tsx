@@ -13,7 +13,7 @@ interface ReceiptLine {
   lotNumber: string;
   expiryDate: string;
   // from PO detail join
-  item?: { nameKo: string; sku: string; unit: string };
+  item?: { nameKo: string; sku: string; unit: string; specification?: string | null };
 }
 
 interface GoodsReceipt {
@@ -44,7 +44,7 @@ interface PoDetail {
   itemId: string;
   qtyOrdered: number;
   unit: string;
-  item?: { nameKo: string; sku: string; unit: string };
+  item?: { nameKo: string; sku: string; unit: string; specification?: string | null };
 }
 
 interface PurchaseOrder {
@@ -78,6 +78,24 @@ const STATUS_COLORS: Record<ReceiptStatus, string> = {
   CONFIRMED: 'bg-gray-100 text-gray-700',
 };
 
+// 첨부파일 다운로드는 인증 토큰이 필요하고 API가 /foreignpurchase/api 에 마운트돼 있어
+// 평범한 링크로는 접근 불가(401·경로오류). axios(api) 로 blob 을 받아 처리한다.
+async function downloadDoc(doc: { id: string; fileName: string }) {
+  try {
+    const res = await api.get(`/documents/${doc.id}/download`, { responseType: 'blob' });
+    const url = URL.createObjectURL(res.data as Blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = doc.fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch {
+    alert('파일을 다운로드할 수 없습니다.');
+  }
+}
+
 export default function ReceiptsPage() {
   const [receipts, setReceipts] = useState<GoodsReceipt[]>([]);
   const [orderedPOs, setOrderedPOs] = useState<PurchaseOrder[]>([]);
@@ -93,12 +111,23 @@ export default function ReceiptsPage() {
   const [formInspectionNote, setFormInspectionNote] = useState('');
   const [formRemarks, setFormRemarks] = useState('');
   const [formLines, setFormLines] = useState<ReceiptLine[]>([]);
-  const [clearanceOptions, setClearanceOptions] = useState<{ id: string; clearanceNo: string }[]>([]);
+  const [clearanceOptions, setClearanceOptions] = useState<{ id: string; clearanceNo: string; status?: string }[]>([]);
+  const [warehouses, setWarehouses] = useState<{ id: number; name: string }[]>([]);
+  const [formWarehouse, setFormWarehouse] = useState('');
+
+  // 검색어·입고일 기간 필터 (FP-014)
+  const [search, setSearch] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
 
   const load = useCallback(async () => {
-    const { data } = await api.get('/receipts');
+    const params: any = {};
+    if (search.trim()) params.search = search.trim();
+    if (from) params.from = from;
+    if (to) params.to = to;
+    const { data } = await api.get('/receipts', { params });
     setReceipts(data);
-  }, []);
+  }, [search, from, to]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -111,6 +140,7 @@ export default function ReceiptsPage() {
         setOrderedPOs(pos);
         if (pos.length > 0) handlePoSelect(pos[0].id);
       });
+      api.get('/receipts/warehouses').then(({ data }) => setWarehouses(data)).catch(() => setWarehouses([]));
     }
   }, [showForm]);
 
@@ -125,7 +155,9 @@ export default function ReceiptsPage() {
       (poDetail.details || []).map((d: PoDetail) => ({
         itemId: d.itemId,
         qtyExpected: d.qtyOrdered,
-        qtyReceived: d.qtyOrdered,
+        // 예정수량을 실제수량으로 자동 복사하지 않는다. 자동 복사 탓에 등록된 입고가
+        // 전부 '예정=실제, 불량 0' 이 되어 검수 단계가 형해화돼 있었다(FP-007).
+        qtyReceived: 0,
         qtyDefective: 0,
         lotNumber: '',
         expiryDate: '',
@@ -136,14 +168,26 @@ export default function ReceiptsPage() {
     // 통관 목록 로드
     const { data: cls } = await api.get(`/clearances/by-po/${poId}`);
     setClearanceOptions(cls);
+    const clearedCls = (cls as { id: string; status?: string }[]).find(c => c.status === 'CLEARED' || c.status === 'RELEASED');
+    if (clearedCls) setFormClearance(clearedCls.id);
   };
 
   const updateLine = (idx: number, field: keyof ReceiptLine, value: string | number) => {
     setFormLines(prev => prev.map((l, i) => i === idx ? { ...l, [field]: value } : l));
   };
 
+  // 예정 ≠ 실제 이거나 불량이 있으면 사유를 남기게 한다(서버에서도 동일 검증)
+  const inspectionDiffs = formLines
+    .filter(l => Number(l.qtyReceived) !== Number(l.qtyExpected) || Number(l.qtyDefective) > 0)
+    .map(l => `${l.item?.nameKo ?? l.itemId}: 예정 ${l.qtyExpected} → 실제 ${l.qtyReceived}${Number(l.qtyDefective) > 0 ? `, 불량 ${l.qtyDefective}` : ''}`);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inspectionDiffs.length > 0 && !formInspectionNote.trim()) {
+      window.alert('예정수량과 실제수량이 다르거나 불량이 있습니다. 검수 사유(검수 메모)를 입력하세요.');
+      return;
+    }
+    try {
     await api.post('/receipts', {
       poId: formPo,
       clearanceId: formClearance || null,
@@ -152,9 +196,13 @@ export default function ReceiptsPage() {
       inspectionNote: formInspectionNote,
       remarks: formRemarks,
       lines: formLines,
+      materialerpWarehouseId: formWarehouse ? Number(formWarehouse) : null,
     });
     setShowForm(false);
     load();
+    } catch (err: any) {
+      window.alert(err?.response?.data?.error || '입고 등록에 실패했습니다.');
+    }
   };
 
   const loadDetail = async (id: string) => {
@@ -212,27 +260,47 @@ export default function ReceiptsPage() {
         </button>
       </div>
 
+      {/* 검색 · 입고일 기간 필터 (FP-014) */}
+      <div className="flex gap-2 mb-4 flex-wrap items-center">
+        <input
+          value={search} onChange={e => setSearch(e.target.value)}
+          placeholder="입고번호, 발주번호, 업체명 검색..."
+          className="border rounded-lg px-3 py-2 text-sm w-72"
+        />
+        <span className="text-sm text-gray-400">입고일</span>
+        <input type="date" value={from} onChange={e => setFrom(e.target.value)} className="border rounded-lg px-3 py-2 text-sm" />
+        <span className="text-gray-400">~</span>
+        <input type="date" value={to} onChange={e => setTo(e.target.value)} className="border rounded-lg px-3 py-2 text-sm" />
+        {(search || from || to) && (
+          <button onClick={() => { setSearch(''); setFrom(''); setTo(''); }}
+            className="text-sm text-gray-500 underline">초기화</button>
+        )}
+      </div>
+
       {/* 목록 */}
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
         <table className="w-full text-sm">
           <thead className="bg-gray-50 border-b border-gray-200">
             <tr>
-              {['입고번호', '발주서', '공급업체', '입고일', '품목수', '수량(예정/실제)', '불량', '상태', ''].map(h => (
+              {['입고번호', '발주서', '공급업체', '품목', '입고일', '품목수', '수량(예정/실제)', '불량', '상태', ''].map(h => (
                 <th key={h} className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">{h}</th>
               ))}
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
             {receipts.length === 0 && (
-              <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-400">등록된 입고 정보가 없습니다.</td></tr>
+              <tr><td colSpan={10} className="px-4 py-8 text-center text-gray-400">등록된 입고 정보가 없습니다.</td></tr>
             )}
             {receipts.map(r => {
               const t = totalLines(r);
+              const itemNames = (r.lines || []).map(l => r.purchaseOrder?.details?.find(d => d.itemId === l.itemId)?.item?.nameKo).filter(Boolean) as string[];
+              const itemText = itemNames.length === 0 ? '-' : itemNames.length <= 5 ? itemNames.join(', ') : `${itemNames.slice(0, 5).join(', ')} 외 ${itemNames.length - 5}건`;
               return (
                 <tr key={r.id} className="hover:bg-gray-50">
                   <td className="px-4 py-3 font-mono text-xs">{r.receiptNo}</td>
                   <td className="px-4 py-3 text-blue-600 font-medium">{r.purchaseOrder?.poNumber}</td>
-                  <td className="px-4 py-3 text-gray-600">{r.purchaseOrder?.supplier?.companyName}</td>
+                  <td className="px-4 py-3 text-gray-600"><div className="max-w-[100px] truncate" title={r.purchaseOrder?.supplier?.companyName}>{r.purchaseOrder?.supplier?.companyName}</div></td>
+                  <td className="px-4 py-3 text-gray-600"><div className="max-w-[360px] whitespace-normal break-words" title={itemNames.join(', ')}>{itemText}</div></td>
                   <td className="px-4 py-3 text-gray-500">{r.receivedDate.slice(0, 10)}</td>
                   <td className="px-4 py-3 text-center">{r.lines.length}</td>
                   <td className="px-4 py-3 text-center">{t.expected} / {t.received}</td>
@@ -310,6 +378,23 @@ export default function ReceiptsPage() {
                 </div>
               )}
 
+              {/* materialerp 입고 창고 */}
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">입고 창고 (materialerp 반영) *</label>
+                <select
+                  required
+                  value={formWarehouse}
+                  onChange={e => setFormWarehouse(e.target.value)}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                >
+                  <option value="">선택...</option>
+                  {warehouses.map(w => (
+                    <option key={w.id} value={w.id}>{w.name}</option>
+                  ))}
+                </select>
+                <p className="text-xs text-gray-400 mt-1">입고 확정 시 외자 품목 재고가 이 창고로 materialerp에 반영됩니다.</p>
+              </div>
+
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">입고일 *</label>
@@ -335,21 +420,45 @@ export default function ReceiptsPage() {
                   <input
                     value={formInspectionNote}
                     onChange={e => setFormInspectionNote(e.target.value)}
-                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                    className={`w-full border rounded-lg px-3 py-2 text-sm ${
+                      inspectionDiffs.length > 0 && !formInspectionNote.trim()
+                        ? 'border-amber-400 bg-amber-50' : 'border-gray-300'
+                    }`}
                     placeholder="외관 이상 없음"
                   />
                 </div>
               </div>
 
+              {/* 예정 ≠ 실제 이거나 불량이 있으면 사유 필수 (FP-007) */}
+              {inspectionDiffs.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5 text-sm text-amber-800">
+                  <div className="font-medium mb-1">예정수량과 다른 라인이 있습니다 — 검수 메모에 사유를 남겨주세요.</div>
+                  <ul className="text-xs list-disc pl-4 space-y-0.5">
+                    {inspectionDiffs.map((d, i) => <li key={i}>{d}</li>)}
+                  </ul>
+                </div>
+              )}
+
               {/* 라인 입력 */}
               {formLines.length > 0 && (
                 <div>
-                  <div className="text-sm font-medium text-gray-700 mb-2">입고 품목</div>
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="text-sm font-medium text-gray-700">
+                      입고 품목
+                      <span className="ml-2 text-xs font-normal text-gray-500">실제 검수한 수량을 직접 입력하세요</span>
+                    </div>
+                    {/* 전량 정상입고일 때만 쓰는 편의 버튼 — 자동 복사가 아니라 명시적 행위로 둔다(FP-007) */}
+                    <button type="button"
+                      onClick={() => setFormLines(prev => prev.map(l => ({ ...l, qtyReceived: l.qtyExpected })))}
+                      className="text-xs text-blue-600 underline">
+                      전량 정상입고로 채우기
+                    </button>
+                  </div>
                   <div className="border border-gray-200 rounded-lg overflow-hidden">
                     <table className="w-full text-sm">
                       <thead className="bg-gray-50">
                         <tr>
-                          {['품목', '단위', '발주수량', '입고수량', '불량수량', 'LOT번호', '유통기한'].map(h => (
+                          {['품목', '단위', '예정수량', '실제 입고수량', '불량수량', 'LOT번호', '유통기한'].map(h => (
                             <th key={h} className="px-3 py-2 text-left text-xs font-medium text-gray-500">{h}</th>
                           ))}
                         </tr>
@@ -360,6 +469,7 @@ export default function ReceiptsPage() {
                             <td className="px-3 py-2">
                               <div className="font-medium text-gray-800">{line.item?.nameKo}</div>
                               <div className="text-xs text-gray-400">{line.item?.sku}</div>
+                              {line.item?.specification && <div className="text-xs text-gray-500">규격: {line.item.specification}</div>}
                             </td>
                             <td className="px-3 py-2 text-gray-500">{line.item?.unit}</td>
                             <td className="px-3 py-2 text-gray-600">{line.qtyExpected}</td>
@@ -370,7 +480,10 @@ export default function ReceiptsPage() {
                                 max={line.qtyExpected}
                                 value={line.qtyReceived}
                                 onChange={e => updateLine(idx, 'qtyReceived', Number(e.target.value))}
-                                className="w-20 border border-gray-300 rounded px-2 py-1 text-sm"
+                                className={`w-20 border rounded px-2 py-1 text-sm ${
+                                  Number(line.qtyReceived) !== Number(line.qtyExpected)
+                                    ? 'border-amber-400 bg-amber-50' : 'border-gray-300'
+                                }`}
                               />
                             </td>
                             <td className="px-3 py-2">
@@ -498,6 +611,7 @@ export default function ReceiptsPage() {
                         <tr key={i}>
                           <td className="px-3 py-2">
                             <div className="font-medium text-gray-800">{detailItem?.item?.nameKo || l.itemId.slice(0, 8)}</div>
+                            {detailItem?.item?.specification && <div className="text-xs text-gray-500">규격: {detailItem.item.specification}</div>}
                             {l.lotNumber && <div className="text-gray-400">LOT: {l.lotNumber}</div>}
                           </td>
                           <td className="px-3 py-2">{l.qtyExpected}</td>
@@ -549,7 +663,7 @@ export default function ReceiptsPage() {
                         <div className="text-xs font-medium text-gray-800 truncate">{doc.fileName}</div>
                         <div className="text-xs text-gray-400">{(doc.fileSize / 1024).toFixed(1)} KB</div>
                       </div>
-                      <button onClick={() => window.open(`/api/documents/${doc.id}/download`)} className="text-xs text-blue-600 hover:underline">다운</button>
+                      <button type="button" onClick={() => downloadDoc(doc)} className="text-xs text-blue-600 hover:underline">다운</button>
                       <button onClick={() => handleDocDelete(doc.id)} className="text-gray-400 hover:text-red-500"><X size={14} /></button>
                     </div>
                   ))}

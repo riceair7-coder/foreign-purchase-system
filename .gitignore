@@ -4,4 +4,10 @@ dist/
 uploads/
 *.log
 .DS_Store
-prisma/migrations/
+
+# 편집 전 수동 백업 — git 이력이 대신한다
+*.bak
+*.bak.*
+*.bak_*
+*.bak2*
+*.bak[0-9]*

@@ -4,14 +4,18 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { authenticate } from '../middleware/auth';
 import { AppError } from '../middleware/errorHandler';
 import { getParam } from '../utils/params';
+import { searchTerm } from '../utils/like';
+import { lowStockItemWhere, isLowStock } from '../utils/lowStock';
 
 const router = Router();
 router.use(authenticate);
 
 // GET /api/inventory — 재고 현황
 router.get('/', asyncHandler(async (req, res) => {
-  const search = req.query.search ? String(req.query.search) : undefined;
+  const search = searchTerm(req.query.search);
   const belowReorder = req.query.belowReorder === 'true';
+  // 발주점 미설정(0) 품목만 — 마스터 정비 대상 추리기용(FP-004)
+  const unsetReorder = req.query.unsetReorder === 'true';
   const page = Number(req.query.page) || 1;
   const limit = Number(req.query.limit) || 20;
   const skip = (page - 1) * limit;
@@ -27,6 +31,7 @@ router.get('/', asyncHandler(async (req, res) => {
       ],
     };
   }
+  if (unsetReorder) where.reorderPoint = 0;
 
   const [inventories, total] = await Promise.all([
     prisma.inventory.findMany({
@@ -39,16 +44,22 @@ router.get('/', asyncHandler(async (req, res) => {
 
   let result = inventories;
   if (belowReorder) {
-    result = inventories.filter(inv => (inv.qtyOnHand - inv.qtyReserved) <= inv.reorderPoint);
+    // 판정은 utils/lowStock 단일 출처
+    result = inventories.filter(isLowStock);
   }
 
-  res.json({ inventories: result, total, page, limit });
+  // 발주점 미설정 품목 수 — 화면 상단 안내 배너용
+  const unsetReorderCount = await prisma.inventory.count({
+    where: { item: lowStockItemWhere, reorderPoint: 0 },
+  });
+
+  res.json({ inventories: result, total, page, limit, unsetReorderCount });
 }));
 
 // GET /api/inventory/alerts — 발주점 이하 품목만
 router.get('/alerts', asyncHandler(async (_req, res) => {
   const inventories = await prisma.inventory.findMany({
-    where: { item: { isActive: true } },
+    where: { item: lowStockItemWhere },
     include: {
       item: {
         include: {
@@ -63,10 +74,7 @@ router.get('/alerts', asyncHandler(async (_req, res) => {
   });
 
   const alerts = inventories
-    .filter(inv => {
-      const available = inv.qtyOnHand - inv.qtyReserved;
-      return available <= inv.reorderPoint && inv.qtyOnOrder === 0;
-    })
+    .filter(isLowStock)
     .map(inv => {
       const preferred = inv.item.suppliers[0];
       const leadTime = preferred?.leadTimeOverride ?? inv.item.leadTimeDays;

@@ -12,13 +12,14 @@ import RemittancesPage from './pages/remittances/RemittancesPage';
 import ClearancesPage from './pages/clearances/ClearancesPage';
 import ReceiptsPage from './pages/receipts/ReceiptsPage';
 import CostPage from './pages/cost/CostPage';
+import CostItemsPage from './pages/cost/CostItemsPage';
 
 function App() {
   const { user, logout } = useAuth();
 
   if (!user) {
     return (
-      <BrowserRouter>
+      <BrowserRouter basename="/foreignpurchase">
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="*" element={<Navigate to="/login" />} />
@@ -28,7 +29,7 @@ function App() {
   }
 
   return (
-    <BrowserRouter>
+    <BrowserRouter basename="/foreignpurchase">
       <Routes>
         <Route element={<Layout user={user} onLogout={logout} />}>
           <Route path="/dashboard" element={<DashboardPage />} />
@@ -41,6 +42,7 @@ function App() {
           <Route path="/clearances" element={<ClearancesPage />} />
           <Route path="/receipts" element={<ReceiptsPage />} />
           <Route path="/cost" element={<CostPage />} />
+          <Route path="/cost/items" element={<CostItemsPage />} />
           <Route path="/" element={<Navigate to="/dashboard" />} />
           <Route path="*" element={<Navigate to="/dashboard" />} />
         </Route>

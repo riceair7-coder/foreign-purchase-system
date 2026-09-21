@@ -1,3 +1,4 @@
+import path from 'path';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -44,6 +45,14 @@ app.use('/api/remittances', remittanceRoutes);
 app.use('/api/clearances', clearanceRoutes);
 app.use('/api/receipts', receiptRoutes);
 app.use('/api/cost-summaries', costSummaryRoutes);
+
+// Serve static client files in production
+if (process.env.NODE_ENV === 'production') {
+  app.use(express.static(path.join(__dirname, '../', 'public')));
+  app.get('{*path}', (_req, res) => {
+    res.sendFile(path.join(__dirname, '../', 'public', 'index.html'));
+  });
+}
 
 // Error handler
 app.use(errorHandler);

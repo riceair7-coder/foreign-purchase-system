@@ -18,6 +18,9 @@ model Item {
   moq           Int      @default(1)
   hsCode        String?  @map("hs_code")
   originCountry String?  @map("origin_country")
+  specification String?  @map("specification")
+  unitPrice     Decimal? @map("unit_price") @db.Decimal(12, 4)  // materialerp 기준 단가
+  currency      String?  @map("currency")                        // 단가 통화 (KRW/USD/CNY/JPY/EUR)
   isActive      Boolean  @default(true) @map("is_active")
   remarks       String?
   createdAt     DateTime @default(now()) @map("created_at")
@@ -37,6 +40,8 @@ model Supplier {
   country      String
   currency     String   @default("USD")  // USD, EUR, JPY, CNY
   paymentTerms String?  @map("payment_terms")  // T/T, L/C, D/P 등
+  incoterms    String?                          // FOB, CIF, EXW, DDP 등 인도조건
+  leadTimeDays Int?     @map("lead_time_days")  // 업체 기준 표준 리드타임(일)
   contactName  String?  @map("contact_name")
   contactEmail String?  @map("contact_email")
   contactPhone String?  @map("contact_phone")
@@ -99,6 +104,7 @@ model PurchaseOrder {
   currency         String   @default("USD")
   exchangeRate     Decimal? @map("exchange_rate") @db.Decimal(10, 4)
   totalAmount      Decimal  @default(0) @map("total_amount") @db.Decimal(14, 2)
+  invoiceAmount    Decimal? @map("invoice_amount") @db.Decimal(14, 2)  // 인보이스 실제 발주금액(입력 시 총액으로 사용, 단수차 보정)
   orderDate        DateTime? @map("order_date")
   expectedDelivery DateTime? @map("expected_delivery")
   createdBy        String   @map("created_by")
@@ -111,6 +117,7 @@ model PurchaseOrder {
   approval Approval?
   remittances     Remittance[]
   clearances      CustomsClearance[]
+  clearancePos    CustomsClearancePo[]
   goodsReceipts   GoodsReceipt[]
   documents       Document[]
 
@@ -193,6 +200,10 @@ model Remittance {
   amount          Decimal         @db.Decimal(14, 2)
   exchangeRate    Decimal         @map("exchange_rate") @db.Decimal(10, 4)
   krwAmount       Decimal         @map("krw_amount") @db.Decimal(14, 0)
+  remittanceFee   Decimal         @default(0) @map("remittance_fee") @db.Decimal(14, 0)  // 송금수수료(KRW)
+  cableFee        Decimal         @default(0) @map("cable_fee") @db.Decimal(14, 0)       // 전신료(KRW)
+  overseasFee     Decimal         @default(0) @map("overseas_fee") @db.Decimal(14, 0)    // 해외/중계은행수수료(KRW)
+  otherFee        Decimal         @default(0) @map("other_fee") @db.Decimal(14, 0)       // 기타수수료(KRW)
   bankName        String?         @map("bank_name")
   bankRef         String?         @map("bank_ref")
   remittedAt      DateTime        @map("remitted_at")
@@ -247,10 +258,25 @@ model CustomsClearance {
   updatedAt       DateTime      @updatedAt @map("updated_at")
 
   purchaseOrder   PurchaseOrder @relation(fields: [poId], references: [id])
+  pos             CustomsClearancePo[]
   goodsReceipts   GoodsReceipt[]
   documents       Document[]
 
   @@map("customs_clearances")
+}
+
+// 통관↔발주 다대다(한 통관에 여러 발주 묶음 통관). poId는 대표 발주서(하위호환), 실제 연결 목록은 이 테이블.
+model CustomsClearancePo {
+  id            String           @id @default(uuid())
+  clearanceId   String           @map("clearance_id")
+  poId          String           @map("po_id")
+
+  clearance     CustomsClearance @relation(fields: [clearanceId], references: [id], onDelete: Cascade)
+  purchaseOrder PurchaseOrder    @relation(fields: [poId], references: [id])
+
+  @@unique([clearanceId, poId])
+  @@index([poId])
+  @@map("customs_clearance_pos")
 }
 
 enum ClearanceStatus {
@@ -273,6 +299,7 @@ model GoodsReceipt {
   inspectionNote  String?       @map("inspection_note")
   confirmedAt     DateTime?     @map("confirmed_at")
   remarks         String?
+  materialerpWarehouseId Int?     @map("materialerp_warehouse_id")
   createdBy       String        @map("created_by")
   createdAt       DateTime      @default(now()) @map("created_at")
   updatedAt       DateTime      @updatedAt @map("updated_at")
@@ -359,6 +386,9 @@ model CostSummary {
   insuranceCost   Decimal  @default(0) @map("insurance_cost") @db.Decimal(14, 0)
   handlingFee     Decimal  @default(0) @map("handling_fee") @db.Decimal(14, 0)
   otherCost       Decimal  @default(0) @map("other_cost") @db.Decimal(14, 0)
+  // 송금 은행수수료(송금/전신/해외중계/기타) 배분액. remittances 의 4개 수수료 컬럼 합계를 라인별로 나눈 값.
+  bankFee         Decimal  @default(0) @map("bank_fee") @db.Decimal(14, 0)
+  vatAmount       Decimal  @default(0) @map("vat_amount") @db.Decimal(14, 0)
   totalCostKrw    Decimal  @map("total_cost_krw") @db.Decimal(14, 0)
   unitCostKrw     Decimal  @map("unit_cost_krw") @db.Decimal(14, 2)
   qty             Int

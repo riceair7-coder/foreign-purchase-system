@@ -1,0 +1,49 @@
+services:
+  fp-db:
+    image: postgres:17-alpine
+    container_name: foreignpurchase-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: foreign_purchase
+      POSTGRES_USER: fpuser
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - fp-pgdata:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fpuser -d foreign_purchase"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    container_name: foreignpurchase-app
+    restart: unless-stopped
+    depends_on:
+      fp-db:
+        condition: service_healthy
+    ports:
+      - "3002:3002"
+    environment:
+      DATABASE_URL: postgresql://fpuser:${DB_PASSWORD}@fp-db:5432/foreign_purchase
+      JWT_SECRET: ${JWT_SECRET}
+      PORT: "3002"
+      CLIENT_URL: ${CLIENT_URL}
+      NODE_ENV: production
+    volumes:
+      - fp-uploads:/app/uploads
+    networks:
+      - internal
+      - xampp-network
+
+networks:
+  internal:
+  xampp-network:
+    external: true
+    name: docker_xampp-network
+
+volumes:
+  fp-pgdata:
+  fp-uploads:
