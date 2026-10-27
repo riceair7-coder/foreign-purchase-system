@@ -95,6 +95,8 @@ router.get('/', asyncHandler(async (req, res) => {
       { blNumber: { contains: search, mode: 'insensitive' } },
       { invoiceNumber: { contains: search, mode: 'insensitive' } },
       { purchaseOrder: { poNumber: { contains: search, mode: 'insensitive' } } },
+      // 묶음통관은 대표 발주만 purchaseOrder 로 걸리므로 하위 발주번호도 브릿지로 찾는다
+      { pos: { some: { purchaseOrder: { poNumber: { contains: search, mode: 'insensitive' } } } } },
       { purchaseOrder: { supplier: { companyName: { contains: search, mode: 'insensitive' } } } },
     ];
   }
@@ -132,6 +134,18 @@ router.get('/', asyncHandler(async (req, res) => {
       .some(r => r.status === 'COMPLETED' || r.status === 'CONFIRMED');
     return { ...c, etaOverdueDays: overdueDays, remittancePaid };
   }));
+}));
+
+// GET /api/clearances/by-po/:poId — 대표/하위 참여 무관하게 이 발주가 연결된 모든 통관
+// (/:id 보다 먼저 선언해야 한다 — 뒤에 두면 'by-po' 가 id 로 잡혀 404)
+router.get('/by-po/:poId', asyncHandler(async (req, res) => {
+  const poId = getParam(req, 'poId');
+  const clearances = await prisma.customsClearance.findMany({
+    where: { OR: [{ poId }, { pos: { some: { poId } } }] },
+    include: POS_INCLUDE,
+    orderBy: { createdAt: 'desc' },
+  });
+  res.json(clearances);
 }));
 
 // GET /api/clearances/:id
@@ -175,6 +189,32 @@ async function assertClearablePos(poIds: string[]) {
   }
 }
 
+// 이미 통관이 끝난 발주인지. 입고완료(RECEIVED/CLOSED)이거나 통관완료(CLEARED/RELEASED) 이력이 있으면 완료로 본다.
+// 단 분할입고 진행 중(PARTIAL)인 발주는 다음 선적분 통관이 남았으므로 허용한다.
+// 클라이언트 ClearancesPage 의 isClearanceDone() 과 같은 기준을 유지할 것.
+const DONE_CLEARANCE_STATUSES: ClearanceStatus[] = [ClearanceStatus.CLEARED, ClearanceStatus.RELEASED];
+
+async function assertNotClearedPos(poIds: string[]) {
+  if (poIds.length === 0) return;
+  const pos = await prisma.purchaseOrder.findMany({
+    where: { id: { in: poIds } },
+    select: {
+      poNumber: true,
+      status: true,
+      clearances: { select: { status: true } },
+      clearancePos: { select: { clearance: { select: { status: true } } } },
+    },
+  });
+  for (const po of pos) {
+    if (po.status === 'PARTIAL') continue;
+    const cleared = po.clearances.some(c => DONE_CLEARANCE_STATUSES.includes(c.status))
+      || po.clearancePos.some(cp => DONE_CLEARANCE_STATUSES.includes(cp.clearance.status));
+    if (['RECEIVED', 'CLOSED'].includes(po.status) || cleared) {
+      throw new AppError(400, `이미 통관·입고가 완료된 발주입니다. (${po.poNumber})`);
+    }
+  }
+}
+
 // POST /api/clearances
 router.post('/', asyncHandler(async (req, res) => {
   const {
@@ -185,6 +225,7 @@ router.post('/', asyncHandler(async (req, res) => {
 
   const poIds = resolvePoIds(req.body);
   await assertClearablePos(poIds);
+  await assertNotClearedPos(poIds);
 
   const clearanceNo = await generateClearanceNo();
 
@@ -251,6 +292,10 @@ router.put('/:id', asyncHandler(async (req, res) => {
   if (hasPoIds) {
     const poIds = resolvePoIds(req.body);
     await assertClearablePos(poIds);
+    // 기존 연결은 그대로 두고, 새로 추가되는 발주만 완료 여부를 본다
+    const linked = await prisma.customsClearancePo.findMany({ where: { clearanceId: id }, select: { poId: true } });
+    const linkedIds = new Set([existing.poId, ...linked.map(l => l.poId)]);
+    await assertNotClearedPos(poIds.filter(pid => !linkedIds.has(pid)));
     data.poId = poIds[0];
     data.pos = {
       deleteMany: { poId: { notIn: poIds } },
@@ -318,25 +363,30 @@ router.patch('/:id/status', asyncHandler(async (req, res) => {
 // DELETE /api/clearances/:id
 router.delete('/:id', asyncHandler(async (req, res) => {
   const id = getParam(req, 'id');
-  const existing = await prisma.customsClearance.findUnique({ where: { id } });
+  const existing = await prisma.customsClearance.findUnique({
+    where: { id },
+    include: { pos: { select: { poId: true } }, _count: { select: { goodsReceipts: true } } },
+  });
   if (!existing) throw new AppError(404, '통관 정보를 찾을 수 없습니다.');
-  if (!['IN_TRANSIT', 'AT_PORT'].includes(existing.status)) {
-    throw new AppError(400, 'IN_TRANSIT 또는 AT_PORT 상태에서만 삭제 가능합니다.');
+  // 잘못 입력한 건은 반출완료 전까지 지울 수 있다. 반출완료·입고 연결 건은 원가·재고 근거라 막는다.
+  if (existing.status === ClearanceStatus.RELEASED) {
+    throw new AppError(400, '반출완료(RELEASED) 상태에서는 삭제할 수 없습니다.');
+  }
+  if (existing._count.goodsReceipts > 0) {
+    throw new AppError(400, '입고 내역이 연결된 통관은 삭제할 수 없습니다.');
   }
 
+  const poIds = new Set([existing.poId, ...existing.pos.map(p => p.poId)]);
   await prisma.customsClearance.delete({ where: { id } });
+  // 통관 부대비가 빠지므로 연결 발주 원가를 다시 계산한다
+  for (const poId of poIds) {
+    try {
+      await calculateAndUpsert(poId);
+    } catch (e) {
+      console.error('[clearances] 원가 재계산 실패', poId, e);
+    }
+  }
   res.json({ message: '통관 정보가 삭제되었습니다.' });
-}));
-
-// GET /api/clearances/by-po/:poId — 대표/하위 참여 무관하게 이 발주가 연결된 모든 통관
-router.get('/by-po/:poId', asyncHandler(async (req, res) => {
-  const poId = getParam(req, 'poId');
-  const clearances = await prisma.customsClearance.findMany({
-    where: { OR: [{ poId }, { pos: { some: { poId } } }] },
-    include: POS_INCLUDE,
-    orderBy: { createdAt: 'desc' },
-  });
-  res.json(clearances);
 }));
 
 export default router;

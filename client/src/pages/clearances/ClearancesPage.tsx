@@ -68,6 +68,8 @@ interface PurchaseOrder {
   totalAmount: string;
   status: string;
   supplier?: { companyName: string };
+  clearances?: { status: string }[];
+  clearancePos?: { clearance: { status: string } }[];
 }
 
 const STATUS_FLOW: ClearanceStatus[] = ['IN_TRANSIT', 'IN_CUSTOMS', 'CLEARED', 'RELEASED'];
@@ -223,9 +225,20 @@ function DocSection({ title, docType, docs, uploading, onUpload, onDelete }: Doc
   );
 }
 
+// 이미 통관이 끝난 발주인지 — 서버 clearances.ts assertNotClearedPos() 와 같은 기준.
+// 입고완료(RECEIVED/CLOSED)이거나 통관완료(CLEARED/RELEASED) 이력이 있으면 완료, 분할입고 중(PARTIAL)은 예외.
+const DONE_CLEARANCE = ['CLEARED', 'RELEASED'];
+function isClearanceDone(po: PurchaseOrder): boolean {
+  if (po.status === 'PARTIAL') return false;
+  if (['RECEIVED', 'CLOSED'].includes(po.status)) return true;
+  return (po.clearances || []).some(c => DONE_CLEARANCE.includes(c.status))
+    || (po.clearancePos || []).some(cp => DONE_CLEARANCE.includes(cp.clearance.status));
+}
+
 export default function ClearancesPage() {
   const [clearances, setClearances] = useState<Clearance[]>([]);
   const [orderedPOs, setOrderedPOs] = useState<PurchaseOrder[]>([]);
+  const [draftPOs, setDraftPOs] = useState<PurchaseOrder[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editTarget, setEditTarget] = useState<Clearance | null>(null);
   const [detail, setDetail] = useState<Clearance | null>(null);
@@ -253,13 +266,17 @@ export default function ClearancesPage() {
   useEffect(() => {
     if (showForm) {
       api.get('/orders', { params: { limit: 500 } }).then(({ data }) => {
+        // 수정 중인 통관에 이미 연결된 발주는 완료 여부와 무관하게 계속 보여야 체크를 유지할 수 있다
+        const linked = new Set(editTarget ? (editTarget.pos?.length ? editTarget.pos.map(p => p.poId) : [editTarget.poId]) : []);
         const pos = data.orders.filter((po: PurchaseOrder) =>
-          ['ORDERED', 'PARTIAL', 'RECEIVED', 'CLOSED'].includes(po.status)
+          linked.has(po.id)
+          || (['ORDERED', 'PARTIAL'].includes(po.status) && !isClearanceDone(po))
         );
         setOrderedPOs(pos);
+        setDraftPOs(data.orders.filter((po: PurchaseOrder) => po.status === 'DRAFT'));
       });
     }
-  }, [showForm]);
+  }, [showForm, editTarget]);
 
   const togglePo = (id: string) =>
     setForm(f => ({ ...f, poIds: f.poIds.includes(id) ? f.poIds.filter(x => x !== id) : [...f.poIds, id] }));
@@ -376,11 +393,19 @@ export default function ClearancesPage() {
     if (detail?.id === id) loadDetail(id);
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('삭제하시겠습니까?')) return;
-    await api.delete(`/clearances/${id}`);
+  const handleDelete = async (c: Clearance) => {
+    const warn = c.status === 'CLEARED'
+      ? '\n\n※ 통관완료 시 자동 완료 처리된 송금 상태는 되돌려지지 않습니다.'
+      : '';
+    if (!confirm(`${c.clearanceNo} 통관 정보를 삭제하시겠습니까?${warn}`)) return;
+    try {
+      await api.delete(`/clearances/${c.id}`);
+    } catch (e: any) {
+      alert(e?.response?.data?.message || e?.response?.data?.error || '삭제에 실패했습니다.');
+      return;
+    }
     load();
-    if (detail?.id === id) setDetail(null);
+    if (detail?.id === c.id) setDetail(null);
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, docType: string) => {
@@ -519,8 +544,8 @@ export default function ClearancesPage() {
                         <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                       </button>
                     )}
-                    {['IN_TRANSIT', 'AT_PORT'].includes(c.status) && (
-                      <button onClick={() => handleDelete(c.id)} className="p-1 text-gray-400 hover:text-red-600" title="삭제">
+                    {c.status !== 'RELEASED' && (
+                      <button onClick={() => handleDelete(c)} className="p-1 text-gray-400 hover:text-red-600" title="삭제">
                         <Trash2 size={15} />
                       </button>
                     )}
@@ -560,6 +585,12 @@ export default function ClearancesPage() {
                 </div>
                 {form.poIds.length > 0 && (
                   <p className="text-xs text-gray-500 mt-1">{form.poIds.length}개 발주 선택됨</p>
+                )}
+                <p className="text-xs text-gray-400 mt-1">통관·입고가 끝난 발주는 목록에 나오지 않습니다.</p>
+                {draftPOs.length > 0 && (
+                  <p className="text-xs text-amber-600 mt-1">
+                    발주확정 전이라 선택할 수 없는 발주: {draftPOs.map(po => po.poNumber).join(', ')} — 발주 관리에서 먼저 발주확정하세요.
+                  </p>
                 )}
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -830,10 +861,8 @@ export default function ClearancesPage() {
             <div className="px-5 py-3 border-t border-gray-200 flex gap-2">
               <button onClick={() => openEdit(detail)}
                 className="flex-1 text-sm text-blue-600 border border-blue-300 rounded-lg py-2 hover:bg-blue-50">수정</button>
-              {['IN_TRANSIT', 'AT_PORT'].includes(detail.status) && (
-                <button onClick={() => handleDelete(detail.id)}
-                  className="flex-1 text-sm text-red-600 border border-red-300 rounded-lg py-2 hover:bg-red-50">삭제</button>
-              )}
+              <button onClick={() => handleDelete(detail)}
+                className="flex-1 text-sm text-red-600 border border-red-300 rounded-lg py-2 hover:bg-red-50">삭제</button>
             </div>
           )}
         </div>
