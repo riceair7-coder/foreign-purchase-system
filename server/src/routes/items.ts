@@ -6,6 +6,7 @@ import { authenticate } from '../middleware/auth';
 import { AppError } from '../middleware/errorHandler';
 import { getParam } from '../utils/params';
 import { searchTerm } from '../utils/like';
+import { checkMaterialerpCodes, getMaterialerpDepartments, registerMaterialerpItem } from '../utils/materialerp';
 
 function httpsGet(url: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -64,6 +65,25 @@ router.get('/', asyncHandler(async (req, res) => {
   ]);
 
   res.json({ items, total, page, limit });
+}));
+
+// GET /api/items/materialerp-departments — materialerp 등록 시 사용부서 선택용
+router.get('/materialerp-departments', asyncHandler(async (_req, res) => {
+  try {
+    res.json(await getMaterialerpDepartments());
+  } catch (e) {
+    throw new AppError(502, 'materialerp 부서 조회 실패: ' + (e as Error).message);
+  }
+}));
+
+// GET /api/items/materialerp-status?skus=a,b — SKU별 materialerp 연동 상태(ok/not_foreign/missing)
+router.get('/materialerp-status', asyncHandler(async (req, res) => {
+  const skus = String(req.query.skus || '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 200);
+  try {
+    res.json(await checkMaterialerpCodes(skus));
+  } catch (e) {
+    throw new AppError(502, 'materialerp 연동 점검 실패: ' + (e as Error).message);
+  }
 }));
 
 // GET /api/items/:id — 상세
@@ -172,6 +192,46 @@ router.post('/:id/suppliers', asyncHandler(async (req, res) => {
   res.status(201).json(mapping);
 }));
 
+
+// POST /api/items/:id/register-materialerp — 외자앱 품목을 materialerp 품목(외자 체크)으로 수동 등록
+// 코드는 항상 이 품목의 SKU 를 쓴다(입고 반영 매칭 키). 사용부서·단위 등은 사용자가 모달에서 확인한 값.
+router.post('/:id/register-materialerp', asyncHandler(async (req, res) => {
+  const id = getParam(req, 'id');
+  const item = await prisma.item.findUnique({
+    where: { id },
+    include: { suppliers: { include: { supplier: { select: { companyName: true } } }, orderBy: { isPreferred: 'desc' } } },
+  });
+  if (!item) throw new AppError(404, '품목을 찾을 수 없습니다.');
+
+  const { name, specification, category, unit, unitPrice, currency, departmentId, unitsPerBox, markForeign } = req.body;
+  let result;
+  try {
+    result = await registerMaterialerpItem({
+      code: item.sku,
+      name: name || item.nameKo,
+      specification: specification ?? item.specification ?? '',
+      category: category ?? item.category,
+      unit: unit || item.unit,
+      unit_price: unitPrice ?? item.unitPrice,
+      currency: currency || item.currency || 'KRW',
+      department_id: Number(departmentId) || 0,
+      units_per_box: unitsPerBox,
+      supplier_name: item.suppliers[0]?.supplier?.companyName || '',
+      mark_foreign: !!markForeign,
+    });
+  } catch (e) {
+    throw new AppError(502, 'materialerp 연결 실패: ' + (e as Error).message);
+  }
+  if (!result.data?.success) {
+    // 409(외자 미체크 기존 품목)는 상태를 그대로 넘겨 화면에서 '외자 체크로 전환' 확인을 받게 한다
+    return res.status(result.status === 409 ? 409 : 400).json({
+      error: result.data?.error || 'materialerp 등록 실패',
+      status: result.data?.status,
+      name: result.data?.name,
+    });
+  }
+  res.json(result.data);
+}));
 
 // POST /api/items/sync-inventory — materialerp 현재고 동기화
 router.post('/sync-inventory', asyncHandler(async (_req, res) => {

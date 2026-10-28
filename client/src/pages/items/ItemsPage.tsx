@@ -8,6 +8,12 @@ import type { Item, ItemSupplier, Supplier } from '../../types';
 // 단가는 소수점 넷째자리까지 표시
 const fmtPrice = (n: any) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 4 });
 
+// 외자앱 단위 → materialerp 단위 표기(materialerp 는 소문자·한글 단위를 쓴다)
+const ERP_UNITS = ['개', '롤', '장', 'kg', 'set', '박스', 'cartridge'];
+const toErpUnit = (u: string) => ({ EA: '개', KG: 'kg', SET: 'set', BOX: '박스' } as Record<string, string>)[u] || u;
+
+type ErpStatus = 'ok' | 'not_foreign' | 'missing';
+
 export default function ItemsPage() {
   const [items, setItems] = useState<Item[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
@@ -38,6 +44,24 @@ export default function ItemsPage() {
   const [tab, setTab] = useState<'info' | 'suppliers'>('info');
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
 
+  // materialerp 연동 상태(SKU별) + 수동 등록 모달
+  const [erpStatus, setErpStatus] = useState<Record<string, ErpStatus>>({});
+  const [erpDepartments, setErpDepartments] = useState<{ id: number; name: string }[]>([]);
+  const [erpItem, setErpItem] = useState<Item | null>(null);
+  const [erpForm, setErpForm] = useState({ name: '', specification: '', category: '', unit: '', unitPrice: '' as string | number, currency: 'USD', departmentId: '', unitsPerBox: '' });
+  const [erpSaving, setErpSaving] = useState(false);
+  const [erpError, setErpError] = useState('');
+
+  const fetchErpStatus = useCallback(async (list: Item[]) => {
+    if (!list.length) { setErpStatus({}); return; }
+    try {
+      const { data } = await api.get('/items/materialerp-status', { params: { skus: list.map(i => i.sku).join(',') } });
+      setErpStatus(Object.fromEntries((data as Array<{ code: string; status: ErpStatus }>).map(d => [d.code, d.status])));
+    } catch {
+      setErpStatus({});
+    }
+  }, []);
+
   const fetchItems = useCallback(async () => {
     const params: any = { page, limit: 20 };
     if (search) params.search = search;
@@ -49,7 +73,60 @@ export default function ItemsPage() {
     setItems(data.items);
     setTotal(data.total);
     setCategories(catRes.data);
-  }, [page, search, catFilter]);
+    fetchErpStatus(data.items);
+  }, [page, search, catFilter, fetchErpStatus]);
+
+  const openErpRegister = async (item: Item) => {
+    setErpError('');
+    setErpItem(item);
+    setErpForm({
+      name: item.nameKo,
+      specification: item.specification || '',
+      category: item.category,
+      unit: toErpUnit(item.unit),
+      unitPrice: item.unitPrice != null ? Number(item.unitPrice) : '',
+      currency: item.currency || 'USD',
+      departmentId: '',
+      unitsPerBox: '',
+    });
+    if (!erpDepartments.length) {
+      try {
+        const { data } = await api.get('/items/materialerp-departments');
+        setErpDepartments(data);
+      } catch {
+        setErpError('materialerp 부서 목록을 불러오지 못했습니다.');
+      }
+    }
+  };
+
+  const submitErpRegister = async (e: React.FormEvent, markForeign = false) => {
+    e.preventDefault();
+    if (!erpItem) return;
+    setErpSaving(true);
+    setErpError('');
+    try {
+      await api.post(`/items/${erpItem.id}/register-materialerp`, {
+        ...erpForm,
+        unitPrice: erpForm.unitPrice === '' ? null : Number(erpForm.unitPrice),
+        unitsPerBox: erpForm.unitsPerBox === '' ? null : Number(erpForm.unitsPerBox),
+        departmentId: Number(erpForm.departmentId),
+        markForeign,
+      });
+      setErpItem(null);
+      fetchErpStatus(items);
+    } catch (err: any) {
+      const d = err?.response?.data;
+      // 같은 코드가 외자 체크 없이 이미 있으면, 새로 만들지 않고 외자 체크로 전환할지 묻는다
+      if (err?.response?.status === 409 && d?.status === 'not_foreign' && !markForeign) {
+        if (confirm(`materialerp에 같은 코드(${erpItem.sku})의 품목 "${d.name}"이(가) 외자 체크 없이 이미 있습니다.\n이 품목을 외자 품목으로 체크할까요? (새로 만들지 않습니다)`)) {
+          return submitErpRegister(e, true);
+        }
+      }
+      setErpError(d?.error || 'materialerp 등록에 실패했습니다.');
+    } finally {
+      setErpSaving(false);
+    }
+  };
 
   useEffect(() => { fetchItems(); }, [fetchItems]);
 
@@ -134,13 +211,18 @@ export default function ItemsPage() {
     const payload = { ...form, leadTimeDays: Number(form.leadTimeDays), moq: Number(form.moq) };
     setSaveError('');
     try {
+      let created: Item | null = null;
       if (editing) {
         await api.put(`/items/${editing.id}`, payload);
       } else {
-        await api.post('/items', payload);
+        created = (await api.post('/items', payload)).data;
       }
       setModalOpen(false);
       fetchItems();
+      // 외자앱에서 새로 만든 품목은 materialerp 에 없으면 입고 재고가 반영되지 않는다 → 등록 여부를 묻는다(자동 등록 아님)
+      if (created && confirm('materialerp 품목에도 등록하시겠습니까?\n(등록하지 않으면 입고 확정 시 materialerp 재고에 반영되지 않습니다)')) {
+        openErpRegister(created);
+      }
     } catch (err: any) {
       setSaveError(err?.response?.data?.error || '저장에 실패했습니다. 잠시 후 다시 시도하세요.');
     }
@@ -206,6 +288,22 @@ export default function ItemsPage() {
     { key: 'unitPrice', label: '단가', className: 'text-right', render: (r: Item) => r.unitPrice != null && Number(r.unitPrice) > 0 ? `${fmtPrice(r.unitPrice)} ${r.currency || ''}` : '-' },
     { key: 'moq', label: 'MOQ' },
     { key: 'inventory', label: '현재고', render: (r: Item) => r.inventory?.qtyOnHand ?? '-' },
+    {
+      key: '_erp', label: 'materialerp', render: (r: Item) => {
+        const s = erpStatus[r.sku];
+        if (!s) return <span className="text-xs text-gray-300">-</span>;
+        if (s === 'ok') return <span className="text-xs px-2 py-0.5 rounded-full bg-green-50 text-green-700">연동됨</span>;
+        return (
+          <button
+            onClick={(e) => { e.stopPropagation(); openErpRegister(r); }}
+            title="materialerp에 없으면 입고 확정 시 재고가 반영되지 않습니다"
+            className="text-xs px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-300 hover:bg-amber-100 whitespace-nowrap"
+          >
+            {s === 'not_foreign' ? '외자 미체크 · 등록' : '미등록 · 등록'}
+          </button>
+        );
+      },
+    },
     {
       key: 'actions', label: '', render: (r: Item) => (
         <div className="flex gap-2">
@@ -439,6 +537,69 @@ export default function ItemsPage() {
               </div>
             )}
           </div>
+        )}
+      </Modal>
+
+      {/* materialerp 수동 등록 modal */}
+      <Modal open={!!erpItem} onClose={() => setErpItem(null)} title="materialerp 품목 등록">
+        {erpItem && (
+          <form onSubmit={submitErpRegister} className="space-y-4">
+            <p className="text-xs text-gray-500">materialerp 품목관리에 외자 품목으로 등록합니다. 코드는 SKU와 같아야 입고 확정 시 재고가 반영됩니다.</p>
+            {erpError && (
+              <div className="rounded-lg border px-3 py-2 text-sm" style={{ borderColor: '#fecaca', background: '#fef2f2', color: '#b91c1c' }}>
+                {erpError}
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium mb-1">코드(SKU)</label>
+                <input value={erpItem.sku} readOnly className="w-full border rounded px-3 py-2 text-sm bg-gray-50 font-mono" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">사용부서 *</label>
+                <select value={erpForm.departmentId} onChange={e => setErpForm({ ...erpForm, departmentId: e.target.value })} required className="w-full border rounded px-3 py-2 text-sm">
+                  <option value="">선택</option>
+                  {erpDepartments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">품목명 *</label>
+                <input value={erpForm.name} onChange={e => setErpForm({ ...erpForm, name: e.target.value })} required className="w-full border rounded px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">규격</label>
+                <input value={erpForm.specification} onChange={e => setErpForm({ ...erpForm, specification: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">카테고리</label>
+                <input value={erpForm.category} onChange={e => setErpForm({ ...erpForm, category: e.target.value })} className="w-full border rounded px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">단위 *</label>
+                <input list="erp-unit-options" value={erpForm.unit} onChange={e => setErpForm({ ...erpForm, unit: e.target.value })} required className="w-full border rounded px-3 py-2 text-sm" />
+                <datalist id="erp-unit-options">
+                  {ERP_UNITS.map(u => <option key={u} value={u} />)}
+                </datalist>
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">단가</label>
+                <div className="flex gap-2">
+                  <input type="number" value={erpForm.unitPrice} onChange={e => setErpForm({ ...erpForm, unitPrice: e.target.value })} min={0} step={0.0001} className="flex-1 border rounded px-3 py-2 text-sm" />
+                  <select value={erpForm.currency} onChange={e => setErpForm({ ...erpForm, currency: e.target.value })} className="w-24 border rounded px-2 py-2 text-sm">
+                    {['KRW', 'USD', 'CNY', 'JPY', 'EUR'].map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-sm font-medium mb-1">박스당 수량</label>
+                <input type="number" value={erpForm.unitsPerBox} onChange={e => setErpForm({ ...erpForm, unitsPerBox: e.target.value })} min={0} step={0.01} placeholder="예: 20 (kg/통)" className="w-full border rounded px-3 py-2 text-sm" />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setErpItem(null)} className="px-4 py-2 text-sm border rounded-lg hover:bg-gray-50">취소</button>
+              <button type="submit" disabled={erpSaving} className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50">{erpSaving ? '등록 중...' : 'materialerp에 등록'}</button>
+            </div>
+          </form>
         )}
       </Modal>
 

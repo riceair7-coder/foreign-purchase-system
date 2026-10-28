@@ -27,6 +27,7 @@ interface GoodsReceipt {
   inspectionNote: string | null;
   confirmedAt: string | null;
   remarks: string | null;
+  materialerpWarehouseId?: number | null;
   createdAt: string;
   purchaseOrder?: {
     poNumber: string;
@@ -210,11 +211,59 @@ export default function ReceiptsPage() {
     setDetail(data);
   };
 
+  // materialerp 반영 결과 중 누락분을 사람이 읽을 문구로 (없으면 '')
+  const describeSyncProblem = (sync: any): string => {
+    if (!sync) return '';
+    if (sync.success === false) return `materialerp 재고 반영에 실패했습니다: ${sync.error || '알 수 없는 오류'}`;
+    const skipped = (sync.skipped || []).filter((s: any) => s.reason === 'not_foreign_or_missing');
+    if (!skipped.length) return '';
+    return `다음 품목은 materialerp에 등록(외자 체크)되지 않아 재고에 반영되지 않았습니다.\n\n`
+      + skipped.map((s: any) => `· ${s.nameKo || ''} (${s.code})`).join('\n')
+      + `\n\n품목관리에서 'materialerp 등록' 후, 입고 상세의 'materialerp 재반영'을 누르세요.`;
+  };
+
   const handleConfirm = async (id: string) => {
-    if (!confirm('입고를 확정하면 재고에 반영됩니다. 계속하시겠습니까?')) return;
-    await api.post(`/receipts/${id}/confirm`);
+    // 확정 전 점검: materialerp 미등록 품목·창고 미지정이면 재고가 반영되지 않으므로 먼저 알린다
+    let warning = '';
+    try {
+      const { data } = await api.get(`/receipts/${id}/materialerp-check`);
+      if (data.warehouseMissing) {
+        warning += '⚠ materialerp 입고 창고가 지정되지 않아 materialerp 재고에 반영되지 않습니다.\n\n';
+      }
+      if (data.unregistered?.length) {
+        warning += '⚠ 다음 품목은 materialerp에 '
+          + '등록(외자 체크)되지 않아 재고에 반영되지 않습니다.\n'
+          + data.unregistered.map((u: any) => `· ${u.nameKo} (${u.code})${u.status === 'not_foreign' ? ' — 외자 체크 안 됨' : ' — 미등록'}`).join('\n')
+          + '\n품목관리에서 먼저 \'materialerp 등록\'을 하는 것을 권장합니다.\n\n';
+      }
+    } catch {
+      warning += '⚠ materialerp 연동 상태를 확인하지 못했습니다.\n\n';
+    }
+    if (!confirm(`${warning}입고를 확정하면 재고에 반영됩니다. ${warning ? '그래도 ' : ''}계속하시겠습니까?`)) return;
+    const { data } = await api.post(`/receipts/${id}/confirm`);
+    const problem = describeSyncProblem(data?.materialerpSync);
+    if (problem) window.alert(problem);
     load();
     if (detail?.id === id) loadDetail(id);
+  };
+
+  // 확정 후 미등록으로 빠진 품목을 materialerp 에 등록한 뒤 다시 반영 (같은 입고번호는 중복 반영되지 않음)
+  const handleResync = async (id: string) => {
+    if (!confirm('이 입고를 materialerp 재고에 다시 반영합니다. 계속하시겠습니까?')) return;
+    try {
+      const { data } = await api.post(`/receipts/${id}/resync-materialerp`);
+      const sync = data.materialerpSync;
+      if (sync?.note === 'already_processed') {
+        window.alert('이미 materialerp에 반영된 입고입니다. 일부 품목만 빠졌다면 관리자에게 수동 반영을 요청하세요.');
+        return;
+      }
+      const problem = describeSyncProblem(sync);
+      if (problem) { window.alert(problem); return; }
+      const applied = (sync?.applied || []).map((a: any) => `· ${a.code}: +${a.qty} (재고 ${a.prevQty} → ${a.newQty})`).join('\n');
+      window.alert(`materialerp 반영 완료\n\n${applied}`);
+    } catch (err: any) {
+      window.alert(err?.response?.data?.error || '재반영에 실패했습니다.');
+    }
   };
 
   const handleDelete = async (id: string) => {
@@ -574,6 +623,15 @@ export default function ReceiptsPage() {
               )}
               {detail.confirmedAt && (
                 <span className="text-xs text-gray-400">확정일: {detail.confirmedAt.slice(0, 10)}</span>
+              )}
+              {detail.status === 'CONFIRMED' && detail.materialerpWarehouseId && (
+                <button
+                  onClick={() => handleResync(detail.id)}
+                  title="미등록으로 빠진 품목을 materialerp에 등록한 뒤 누르세요"
+                  className="ml-auto text-xs text-blue-600 border border-blue-300 px-2.5 py-1 rounded-full hover:bg-blue-50"
+                >
+                  materialerp 재반영
+                </button>
               )}
             </div>
 

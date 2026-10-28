@@ -7,6 +7,7 @@ import { getParam } from '../utils/params';
 import { searchTerm } from '../utils/like';
 import { ReceiptStatus } from '@prisma/client';
 import { calculateAndUpsert } from './costSummaries';
+import { checkMaterialerpCodes, MaterialerpCheck } from '../utils/materialerp';
 
 import https from 'https';
 
@@ -70,6 +71,41 @@ function assertInspection(lines: any[], inspectionNote?: string) {
 
   if (diffs.length > 0 && !String(inspectionNote ?? '').trim()) {
     throw new AppError(400, `예정수량과 실제수량이 다르거나 불량이 있습니다(${diffs.join(', ')}). 검수 사유를 입력하세요.`);
+  }
+}
+
+// materialerp 로 보낼 입고 라인(코드=SKU, 수량=실입고-불량)
+async function receiptPushLines(receipt: { lines: Array<{ itemId: string; qtyReceived: number; qtyDefective: number }> }) {
+  const itemIds = [...new Set(receipt.lines.map(l => l.itemId))];
+  const items = await prisma.item.findMany({ where: { id: { in: itemIds } }, select: { id: true, sku: true, nameKo: true } });
+  const itemMap = new Map(items.map(i => [i.id, i]));
+  return receipt.lines
+    .map(l => ({ code: itemMap.get(l.itemId)?.sku || '', nameKo: itemMap.get(l.itemId)?.nameKo || '', qty: l.qtyReceived - l.qtyDefective }))
+    .filter(x => x.code && x.qty > 0);
+}
+
+// 입고를 materialerp 재고에 반영. 실패해도 예외를 던지지 않고 결과 객체로 돌려준다.
+async function pushReceiptToMaterialerp(receipt: any): Promise<any> {
+  if (!receipt.materialerpWarehouseId) return null;
+  try {
+    const lines = await receiptPushLines(receipt);
+    if (!lines.length) return null;
+    const raw = await httpsPostJson(MATERIALERP_RECEIPT_URL, {
+      warehouseId: receipt.materialerpWarehouseId,
+      receiptNo: receipt.receiptNo,
+      supplierName: receipt.purchaseOrder?.supplier?.companyName || '',
+      inspectedBy: receipt.inspectedBy || '',  // materialerp 비고에 '검수자: XXX' 로 표기
+      items: lines.map(l => ({ code: l.code, qty: l.qty })),
+    });
+    const result = JSON.parse(raw);
+    // 스킵된 품목에 품목명을 붙여 화면 경고에 쓴다
+    if (Array.isArray(result.skipped)) {
+      const nameMap = new Map(lines.map(l => [l.code, l.nameKo]));
+      result.skipped = result.skipped.map((s: any) => ({ ...s, nameKo: nameMap.get(s.code) || '' }));
+    }
+    return result;
+  } catch (e) {
+    return { success: false, error: (e as Error).message };
   }
 }
 
@@ -353,31 +389,47 @@ router.post('/:id/confirm', asyncHandler(async (req, res) => {
   }
 
   // materialerp 재고 반영 (외자 품목만 — is_foreign 가드는 materialerp 측). 실패해도 입고확정은 유지.
-  let materialerpSync: any = null;
-  if (receipt.materialerpWarehouseId) {
-    try {
-      const itemIds = [...new Set(receipt.lines.map(l => l.itemId))];
-      const items = await prisma.item.findMany({ where: { id: { in: itemIds } }, select: { id: true, sku: true } });
-      const skuMap = new Map(items.map(i => [i.id, i.sku]));
-      const pushItems = receipt.lines
-        .map(l => ({ code: skuMap.get(l.itemId) || '', qty: l.qtyReceived - l.qtyDefective }))
-        .filter(x => x.code && x.qty > 0);
-      if (pushItems.length) {
-        const raw = await httpsPostJson(MATERIALERP_RECEIPT_URL, {
-          warehouseId: receipt.materialerpWarehouseId,
-          receiptNo: receipt.receiptNo,
-          supplierName: receipt.purchaseOrder?.supplier?.companyName || '',
-          inspectedBy: receipt.inspectedBy || '',  // materialerp 비고에 '검수자: XXX' 로 표기
-          items: pushItems,
-        });
-        materialerpSync = JSON.parse(raw);
-      }
-    } catch (e) {
-      materialerpSync = { success: false, error: (e as Error).message };
-    }
-  }
+  // 미등록 품목은 materialerp 가 skipped 로 돌려주므로 화면에서 경고한다.
+  const materialerpSync = await pushReceiptToMaterialerp(receipt);
 
   res.json({ ...updated, materialerpSync });
+}));
+
+// GET /api/receipts/:id/materialerp-check — 확정 전 점검: 창고 미지정·materialerp 미등록 품목
+router.get('/:id/materialerp-check', asyncHandler(async (req, res) => {
+  const id = getParam(req, 'id');
+  const receipt = await prisma.goodsReceipt.findUnique({ where: { id }, include: { lines: true } });
+  if (!receipt) throw new AppError(404, '입고 정보를 찾을 수 없습니다.');
+
+  const lines = await receiptPushLines(receipt);
+  let checks: MaterialerpCheck[];
+  try {
+    checks = await checkMaterialerpCodes(lines.map(l => l.code));
+  } catch (e) {
+    throw new AppError(502, 'materialerp 연동 점검 실패: ' + (e as Error).message);
+  }
+  const statusMap = new Map(checks.map(c => [c.code, c.status]));
+  res.json({
+    warehouseMissing: !receipt.materialerpWarehouseId,
+    unregistered: lines
+      .map(l => ({ ...l, status: statusMap.get(l.code) || 'missing' }))
+      .filter(l => l.status !== 'ok'),
+  });
+}));
+
+// POST /api/receipts/:id/resync-materialerp — 확정된 입고를 materialerp 에 다시 반영
+// (미등록으로 스킵된 품목을 materialerp 에 등록한 뒤 사용). 같은 입고번호가 이미 반영돼 있으면
+// materialerp 가 already_processed 로 멱등 처리하므로 이중계상되지 않는다.
+router.post('/:id/resync-materialerp', asyncHandler(async (req, res) => {
+  const id = getParam(req, 'id');
+  const receipt = await prisma.goodsReceipt.findUnique({
+    where: { id },
+    include: { lines: true, purchaseOrder: { include: { supplier: { select: { companyName: true } } } } },
+  });
+  if (!receipt) throw new AppError(404, '입고 정보를 찾을 수 없습니다.');
+  if (receipt.status !== ReceiptStatus.CONFIRMED) throw new AppError(400, '확정된 입고만 재반영할 수 있습니다.');
+  if (!receipt.materialerpWarehouseId) throw new AppError(400, 'materialerp 입고 창고가 지정되지 않은 입고입니다.');
+  res.json({ materialerpSync: await pushReceiptToMaterialerp(receipt) });
 }));
 
 // DELETE /api/receipts/:id
