@@ -90,12 +90,24 @@ async function pushReceiptToMaterialerp(receipt: any): Promise<any> {
   try {
     const lines = await receiptPushLines(receipt);
     if (!lines.length) return null;
+    // 단가: 해당 발주의 산출 원가(cost_summaries.unit_cost_krw, VAT 제외 개당 원가).
+    // 입고확정 직후 calculateAndUpsert 가 먼저 돌기 때문에 보통 값이 있다. 없으면 0 → materialerp 0원.
+    const priceMap = new Map<string, number>();
+    if (receipt.poId) {
+      const costs = await prisma.costSummary.findMany({ where: { poId: receipt.poId }, select: { itemId: true, unitCostKrw: true } });
+      const skuRows = await prisma.item.findMany({ where: { id: { in: costs.map(c => c.itemId) } }, select: { id: true, sku: true } });
+      const skuById = new Map(skuRows.map(i => [i.id, i.sku]));
+      for (const c of costs) {
+        const sku = skuById.get(c.itemId);
+        if (sku) priceMap.set(sku, Number(c.unitCostKrw));
+      }
+    }
     const raw = await httpsPostJson(MATERIALERP_RECEIPT_URL, {
       warehouseId: receipt.materialerpWarehouseId,
       receiptNo: receipt.receiptNo,
       supplierName: receipt.purchaseOrder?.supplier?.companyName || '',
       inspectedBy: receipt.inspectedBy || '',  // materialerp 비고에 '검수자: XXX' 로 표기
-      items: lines.map(l => ({ code: l.code, qty: l.qty })),
+      items: lines.map(l => ({ code: l.code, qty: l.qty, unitPrice: priceMap.get(l.code) || 0 })),
     });
     const result = JSON.parse(raw);
     // 스킵된 품목에 품목명을 붙여 화면 경고에 쓴다
