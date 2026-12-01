@@ -13,6 +13,7 @@ import ClearancesPage from './pages/clearances/ClearancesPage';
 import ReceiptsPage from './pages/receipts/ReceiptsPage';
 import CostPage from './pages/cost/CostPage';
 import CostItemsPage from './pages/cost/CostItemsPage';
+import OrderItemQtyPage from './pages/orders/OrderItemQtyPage';
 
 function App() {
   const { user, logout } = useAuth();
@@ -38,6 +39,7 @@ function App() {
           <Route path="/inventory" element={<InventoryPage />} />
           <Route path="/inventory/alerts" element={<AlertsPage />} />
           <Route path="/orders" element={<OrdersPage />} />
+          <Route path="/orders/item-qty" element={<OrderItemQtyPage />} />
           <Route path="/remittances" element={<RemittancesPage />} />
           <Route path="/clearances" element={<ClearancesPage />} />
           <Route path="/receipts" element={<ReceiptsPage />} />

@@ -80,6 +80,38 @@ router.get('/', asyncHandler(async (req, res) => {
   res.json({ orders, total, page, limit });
 }));
 
+// GET /api/orders/item-qty — 품목×발주일 수량표 원자료 (임시저장 DRAFT 제외, 발주 라인 단위)
+// '/:id' 보다 먼저 선언해야 함 (정적 경로)
+router.get('/item-qty', asyncHandler(async (_req, res) => {
+  const orders = await prisma.purchaseOrder.findMany({
+    where: { status: { not: 'DRAFT' } },
+    orderBy: { poNumber: 'asc' },
+    select: {
+      id: true, poNumber: true, status: true, orderDate: true, createdAt: true,
+      supplier: { select: { id: true, companyName: true } },
+      details: {
+        select: {
+          qtyOrdered: true, unit: true,
+          item: { select: { id: true, sku: true, nameKo: true, specification: true, category: true } },
+        },
+      },
+    },
+  });
+  res.json(orders.map(o => ({
+    id: o.id,
+    poNumber: o.poNumber,
+    status: o.status,
+    orderDate: (o.orderDate ?? o.createdAt).toISOString().slice(0, 10),
+    supplierId: o.supplier.id,
+    supplierName: o.supplier.companyName,
+    lines: o.details.map(d => ({
+      itemId: d.item.id, sku: d.item.sku, nameKo: d.item.nameKo,
+      specification: d.item.specification ?? '', category: d.item.category,
+      unit: d.unit, qty: d.qtyOrdered,
+    })),
+  })));
+}));
+
 // GET /api/orders/:id — 상세 (라인 포함)
 router.get('/:id', asyncHandler(async (req, res) => {
   const id = getParam(req, 'id');

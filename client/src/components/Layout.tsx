@@ -19,7 +19,13 @@ const nav: NavItem[] = [
   { to: '/suppliers', icon: Truck, label: '공급업체', badgeKey: '' },
   { to: '/inventory', icon: BarChart3, label: '재고 현황', badgeKey: '' },
   { to: '/inventory/alerts', icon: AlertTriangle, label: '발주 알림', badgeKey: 'alerts' },
-  { to: '/orders', icon: ShoppingCart, label: '발주 관리', badgeKey: 'pending' },
+  {
+    to: '/orders', icon: ShoppingCart, label: '발주 관리', badgeKey: 'pending',
+    children: [
+      { to: '/orders', label: '발주 목록' },
+      { to: '/orders/item-qty', label: '품목별 발주수량' },
+    ],
+  },
   { to: '/remittances', icon: DollarSign, label: '송금 관리', badgeKey: '' },
   { to: '/clearances', icon: Ship, label: '통관 관리', badgeKey: '' },
   { to: '/receipts', icon: PackageCheck, label: '입고 관리', badgeKey: '' },
