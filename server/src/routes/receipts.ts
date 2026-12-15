@@ -102,9 +102,16 @@ async function pushReceiptToMaterialerp(receipt: any): Promise<any> {
         if (sku) priceMap.set(sku, Number(c.unitCostKrw));
       }
     }
+    // 발주번호·발주상태는 확정 트랜잭션에서 갱신된 최신값을 다시 읽는다(receipt 객체는 갱신 전 상태).
+    // materialerp 가 orders.foreign_po_number 로 입고 예정 발주를 찾아 연결하고, RECEIVED 면 입고완료 처리한다.
+    const po = receipt.poId
+      ? await prisma.purchaseOrder.findUnique({ where: { id: receipt.poId }, select: { poNumber: true, status: true } })
+      : null;
     const raw = await httpsPostJson(MATERIALERP_RECEIPT_URL, {
       warehouseId: receipt.materialerpWarehouseId,
       receiptNo: receipt.receiptNo,
+      poNumber: po?.poNumber || "",
+      poStatus: po?.status || "",
       supplierName: receipt.purchaseOrder?.supplier?.companyName || '',
       inspectedBy: receipt.inspectedBy || '',  // materialerp 비고에 '검수자: XXX' 로 표기
       items: lines.map(l => ({ code: l.code, qty: l.qty, unitPrice: priceMap.get(l.code) || 0 })),
