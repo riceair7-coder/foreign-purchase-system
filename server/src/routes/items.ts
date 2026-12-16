@@ -6,11 +6,11 @@ import { authenticate } from '../middleware/auth';
 import { AppError } from '../middleware/errorHandler';
 import { getParam } from '../utils/params';
 import { searchTerm } from '../utils/like';
-import { checkMaterialerpCodes, getMaterialerpDepartments, registerMaterialerpItem } from '../utils/materialerp';
+import { checkMaterialerpCodes, getMaterialerpDepartments, registerMaterialerpItem, materialerpAuthHeader } from '../utils/materialerp';
 
 function httpsGet(url: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    https.get(url, { rejectUnauthorized: false }, (res) => {
+    https.get(url, { rejectUnauthorized: false, headers: materialerpAuthHeader() }, (res) => {
       let data = '';
       res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => resolve(data));
@@ -235,7 +235,7 @@ router.post('/:id/register-materialerp', asyncHandler(async (req, res) => {
 
 // POST /api/items/sync-inventory — materialerp 현재고 동기화
 router.post('/sync-inventory', asyncHandler(async (_req, res) => {
-  const url = 'https://xampp-web/materialerp/api/foreign_materials.php?token=fp-materialerp-token-2026';
+  const url = 'https://xampp-web/materialerp/api/foreign_materials.php';
   let materials: Array<{ code: string; current_stock: number }> = [];
 
   try {

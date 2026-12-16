@@ -16,7 +16,10 @@ declare global {
   }
 }
 
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
+const JWT_SECRET = process.env.JWT_SECRET as string;
+if (!JWT_SECRET || JWT_SECRET.length < 16) {
+  throw new Error('JWT_SECRET 환경변수가 없거나 너무 짧습니다 (16자 이상 필요).');
+}
 
 export const authenticate = (req: Request, _res: Response, next: NextFunction) => {
   const header = req.headers.authorization;

@@ -2,14 +2,19 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import prisma from '../utils/prisma';
 import { asyncHandler } from '../utils/asyncHandler';
-import { generateToken } from '../middleware/auth';
+import { generateToken, authenticate, authorize } from '../middleware/auth';
 import { AppError } from '../middleware/errorHandler';
 
 const router = Router();
 
-// POST /api/auth/register
-router.post('/register', asyncHandler(async (req, res) => {
-  const { email, name, password, role } = req.body;
+// POST /api/auth/register — 관리자만 사용자 생성 가능 (공개 가입 차단)
+const ROLES = ['ADMIN', 'MANAGER', 'USER'];
+router.post('/register', authenticate, authorize('ADMIN'), asyncHandler(async (req, res) => {
+  const { email, name, password, role = 'USER' } = req.body;
+  if (!email || !password || String(password).length < 8) {
+    throw new AppError(400, '이메일과 8자 이상 비밀번호가 필요합니다.');
+  }
+  if (!ROLES.includes(role)) throw new AppError(400, '잘못된 역할입니다.');
 
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) throw new AppError(409, '이미 등록된 이메일입니다.');

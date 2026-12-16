@@ -3,7 +3,10 @@ import https from 'https';
 // materialerp 품목 등록/연동 점검 API (컨테이너망, 토큰 인증)
 // 외자앱에서 직접 만든 품목은 materialerp 에 같은 코드(SKU)로 외자 체크된 품목이 없으면
 // 입고 확정 시 재고 반영이 조용히 스킵된다. 점검·수동 등록은 이 모듈을 통해서만 한다.
-const REGISTER_URL = 'https://xampp-web/materialerp/api/foreign_material_register.php?token=fp-materialerp-token-2026';
+// 토큰은 환경변수(MATERIALERP_TOKEN)로만 받고 Authorization 헤더로 보낸다 (URL 노출 금지)
+export const MATERIALERP_TOKEN = process.env.MATERIALERP_TOKEN || '';
+export const materialerpAuthHeader = () => ({ Authorization: `Bearer ${MATERIALERP_TOKEN}` });
+const REGISTER_URL = 'https://xampp-web/materialerp/api/foreign_material_register.php?';
 
 export type MaterialerpStatus = 'ok' | 'not_foreign' | 'missing';
 export interface MaterialerpCheck {
@@ -21,7 +24,7 @@ function request(method: 'GET' | 'POST', url: string, body?: any): Promise<{ sta
       method,
       rejectUnauthorized: false,
       timeout: 15000,
-      headers: payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {},
+      headers: { ...materialerpAuthHeader(), ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}) },
     }, (res) => {
       let raw = '';
       res.on('data', (c) => { raw += c; });
@@ -40,13 +43,13 @@ function request(method: 'GET' | 'POST', url: string, body?: any): Promise<{ sta
 export async function checkMaterialerpCodes(codes: string[]): Promise<MaterialerpCheck[]> {
   const uniq = [...new Set(codes.map(c => c.trim()).filter(Boolean))];
   if (!uniq.length) return [];
-  const { data } = await request('GET', `${REGISTER_URL}&action=check&codes=${encodeURIComponent(uniq.join(','))}`);
+  const { data } = await request('GET', `${REGISTER_URL}action=check&codes=${encodeURIComponent(uniq.join(','))}`);
   if (!data?.success) throw new Error(data?.error || 'materialerp 품목 점검 실패');
   return data.data;
 }
 
 export async function getMaterialerpDepartments(): Promise<Array<{ id: number; name: string }>> {
-  const { data } = await request('GET', `${REGISTER_URL}&action=departments`);
+  const { data } = await request('GET', `${REGISTER_URL}action=departments`);
   if (!data?.success) throw new Error(data?.error || 'materialerp 부서 조회 실패');
   return data.data;
 }

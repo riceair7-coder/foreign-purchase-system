@@ -29,6 +29,7 @@ services:
     environment:
       DATABASE_URL: postgresql://fpuser:${DB_PASSWORD}@fp-db:5432/foreign_purchase
       JWT_SECRET: ${JWT_SECRET}
+      MATERIALERP_TOKEN: ${MATERIALERP_TOKEN}
       PORT: "3002"
       CLIENT_URL: ${CLIENT_URL}
       NODE_ENV: production

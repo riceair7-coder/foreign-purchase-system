@@ -7,16 +7,16 @@ import { getParam } from '../utils/params';
 import { searchTerm } from '../utils/like';
 import { ReceiptStatus } from '@prisma/client';
 import { calculateAndUpsert } from './costSummaries';
-import { checkMaterialerpCodes, MaterialerpCheck } from '../utils/materialerp';
+import { checkMaterialerpCodes, MaterialerpCheck, materialerpAuthHeader } from '../utils/materialerp';
 
 import https from 'https';
 
-const MATERIALERP_RECEIPT_URL = 'https://xampp-web/materialerp/api/foreign_receipt.php?token=fp-materialerp-token-2026';
-const MATERIALERP_WAREHOUSES_URL = 'https://xampp-web/materialerp/api/foreign_warehouses.php?token=fp-materialerp-token-2026';
+const MATERIALERP_RECEIPT_URL = 'https://xampp-web/materialerp/api/foreign_receipt.php';
+const MATERIALERP_WAREHOUSES_URL = 'https://xampp-web/materialerp/api/foreign_warehouses.php';
 
 function httpsGet(url: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    https.get(url, { rejectUnauthorized: false }, (res) => {
+    https.get(url, { rejectUnauthorized: false, headers: materialerpAuthHeader() }, (res) => {
       let data = '';
       res.on('data', (c) => { data += c; });
       res.on('end', () => resolve(data));
@@ -30,7 +30,7 @@ function httpsPostJson(url: string, body: any): Promise<string> {
     const req = https.request(new URL(url), {
       method: 'POST',
       rejectUnauthorized: false,
-      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
+      headers: { ...materialerpAuthHeader(), 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
     }, (res) => {
       let data = '';
       res.on('data', (c) => { data += c; });
